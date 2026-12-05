@@ -1,27 +1,31 @@
 #pragma once
 
+#include "AudioFileLoader.h"
 #include <JuceHeader.h>
+#include <array>
+#include <optional>
 
-//==============================================================================
-/*
-    This component lives inside our window, and this is where you should put all
-    your controls and content.
-*/
-class MainComponent  : public juce::Component
-{
+class MainComponent : public juce::Component {
 public:
-    //==============================================================================
-    MainComponent();
-    ~MainComponent() override;
+  MainComponent();
+  ~MainComponent() override = default;
 
-    //==============================================================================
-    void paint (juce::Graphics&) override;
-    void resized() override;
+  void paint(juce::Graphics &) override;
+  void resized() override;
 
 private:
-    //==============================================================================
-    // Your private member variables go here...
+  void chooseFile();
+  void openFile(const juce::File &file);
+  void refreshMetadata();
 
+  AudioFileLoader loader;
+  std::optional<AudioDocument> currentDocument;
+  std::unique_ptr<juce::FileChooser> fileChooser;
+  juce::Label titleLabel;
+  juce::TextButton openButton{"Open..."};
+  juce::Label statusLabel;
+  std::array<juce::Label, 7> fieldLabels;
+  std::array<juce::Label, 7> valueLabels;
 
-    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MainComponent)
+  JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MainComponent)
 };
