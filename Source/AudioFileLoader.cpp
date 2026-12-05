@@ -31,6 +31,7 @@ AudioFileLoader::load(const juce::File &file) {
   metadata.sampleRate = reader->sampleRate;
   metadata.channelCount = reader->numChannels;
   metadata.sampleFrames = reader->lengthInSamples;
+  metadata.bitsPerSample = reader->bitsPerSample;
   const auto formatName = reader->getFormatName();
   if (formatName == "MP3 file") {
     metadata.format = AudioFormat::mp3;
@@ -39,6 +40,12 @@ AudioFileLoader::load(const juce::File &file) {
   } else {
     return juce::String("Unsupported audio format: " + formatName);
   }
+
+  if (metadata.sampleRate == 0)
+    return juce::String("Could not determine sample rate.");
+  if (metadata.channelCount != 1 && metadata.channelCount != 2)
+    return juce::String("Unsupported channel count: " +
+                        juce::String(metadata.channelCount));
 
   return AudioDocument(metadata, file);
 }

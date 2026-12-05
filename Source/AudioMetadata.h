@@ -8,6 +8,7 @@ struct AudioMetadata {
   AudioFormat format;
   double sampleRate;
   int channelCount;
+  int bitsPerSample;
   std::int64_t sampleFrames;
 
   double durationSeconds() const {
