@@ -8,6 +8,7 @@
 
 #include <JuceHeader.h>
 #include "MainComponent.h"
+#include <limits>
 
 //==============================================================================
 class audioworkbenchApplication  : public juce::JUCEApplication
@@ -71,6 +72,8 @@ public:
             setFullScreen (true);
            #else
             setResizable (true, true);
+            setResizeLimits (840, 600, std::numeric_limits<int>::max(),
+                             std::numeric_limits<int>::max());
             centreWithSize (getWidth(), getHeight());
            #endif
 
