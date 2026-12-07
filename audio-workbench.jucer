@@ -10,10 +10,13 @@
             file="Source/MainComponent.cpp"/>
       <FILE id="yuNAeT" name="AudioFileLoader.cpp" compile="1" resource="0"
             file="Source/AudioFileLoader.cpp"/>
+      <FILE id="PLbY2a" name="PlaybackController.cpp" compile="1" resource="0"
+            file="Source/PlaybackController.cpp"/>
     </GROUP>
   </MAINGROUP>
   <MODULES>
     <MODULE id="juce_audio_basics" showAllCode="1" useLocalCopy="0" useGlobalPath="1"/>
+    <MODULE id="juce_audio_devices" showAllCode="1" useLocalCopy="0" useGlobalPath="1"/>
     <MODULE id="juce_audio_formats" showAllCode="1" useLocalCopy="0" useGlobalPath="1"/>
     <MODULE id="juce_core" showAllCode="1" useLocalCopy="0" useGlobalPath="1"/>
     <MODULE id="juce_data_structures" showAllCode="1" useLocalCopy="0" useGlobalPath="1"/>
@@ -34,6 +37,7 @@
         <MODULEPATH id="juce_events" path="../../../../../JUCE/modules"/>
         <MODULEPATH id="juce_graphics" path="../../../../../JUCE/modules"/>
         <MODULEPATH id="juce_gui_basics" path="../../../../../JUCE/modules"/>
+        <MODULEPATH id="juce_audio_devices" path="../../../../../JUCE/modules"/>
         <MODULEPATH id="juce_audio_formats" path="../../../../../JUCE/modules"/>
         <MODULEPATH id="juce_audio_basics" path="../../../../../JUCE/modules"/>
       </MODULEPATHS>

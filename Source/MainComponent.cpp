@@ -19,8 +19,13 @@ public:
                             const juce::Colour &backgroundColour,
                             bool highlighted, bool down) override {
     auto fill = backgroundColour;
+    const auto isDarkAction = backgroundColour == ink;
     if (!button.isEnabled())
       fill = juce::Colour(0xfff0f0f0);
+    else if (isDarkAction && down)
+      fill = juce::Colour(0xff252525);
+    else if (isDarkAction && highlighted)
+      fill = juce::Colour(0xff383838);
     else if (down)
       fill = fill.darker(0.3f);
     else if (highlighted)
@@ -29,7 +34,10 @@ public:
     g.setColour(fill);
     g.fillRect(button.getLocalBounds());
     if (button.isEnabled() && highlighted) {
-      g.setColour(ink);
+      g.setColour(isDarkAction
+                      ? (down ? juce::Colour(0xff858585)
+                              : juce::Colour(0xff555555))
+                      : ink);
       g.drawRect(button.getLocalBounds().reduced(1), 1);
     }
   }
@@ -43,7 +51,7 @@ public:
     const auto colourId = button.getToggleState()
                               ? juce::TextButton::textColourOnId
                               : juce::TextButton::textColourOffId;
-    g.setColour(button.findColour(colourId));
+    g.setColour(button.isEnabled() ? button.findColour(colourId) : mutedInk);
     g.setFont(getTextButtonFont(button, button.getHeight()));
     g.drawFittedText(button.getButtonText(),
                      button.getLocalBounds().reduced(8, 0),
@@ -140,7 +148,30 @@ WaveformWorkspace::WaveformWorkspace() {
 
 void WaveformWorkspace::setDuration(double seconds) {
   durationSeconds = seconds;
+  playheadSeconds = 0.0;
   repaint();
+}
+
+void WaveformWorkspace::setPlayhead(double seconds) {
+  playheadSeconds = durationSeconds.has_value()
+                        ? juce::jlimit(0.0, *durationSeconds, seconds)
+                        : 0.0;
+  repaint();
+}
+
+void WaveformWorkspace::mouseUp(const juce::MouseEvent &event) {
+  if (!durationSeconds.has_value() || event.mouseWasDraggedSinceMouseDown())
+    return;
+
+  const auto chart = juce::Rectangle<int>(0, 64, getWidth(), getHeight() - 116);
+  if (!chart.contains(event.getPosition()))
+    return;
+
+  const auto lastPixel = juce::jmax(1, getWidth() - 1);
+  const auto proportion = juce::jlimit(
+      0.0, 1.0, static_cast<double>(event.x) / lastPixel);
+  if (onSeek)
+    onSeek(proportion * *durationSeconds);
 }
 
 void WaveformWorkspace::paint(juce::Graphics &g) {
@@ -157,7 +188,7 @@ void WaveformWorkspace::paint(juce::Graphics &g) {
   const auto axisY = chartBottom - labelHeight;
   const auto top = static_cast<float>(chartTop);
   const auto bottom = static_cast<float>(axisY);
-  const auto width = static_cast<float>(getWidth());
+  const auto width = static_cast<float>(juce::jmax(0, getWidth() - 1));
 
   g.setColour(gridLine);
   for (int i = 0; i <= 4; ++i) {
@@ -171,6 +202,15 @@ void WaveformWorkspace::paint(juce::Graphics &g) {
   for (int i = 0; i <= 4; ++i) {
     const auto x = width * static_cast<float>(i) / 4.0f;
     g.drawVerticalLine(static_cast<int>(x), bottom - 5.0f, bottom + 1.0f);
+  }
+
+  if (durationSeconds.has_value()) {
+    const auto playheadX = width * static_cast<float>(
+        juce::jlimit(0.0, *durationSeconds,
+                     playheadSeconds) / *durationSeconds);
+    g.setColour(signalRed);
+    g.drawLine(playheadX, top, playheadX, bottom, 2.0f);
+    g.fillEllipse(playheadX - 4.0f, top - 4.0f, 8.0f, 8.0f);
   }
 
   if (!durationSeconds.has_value()) {
@@ -283,6 +323,100 @@ void MetadataPanel::showMetadata(const AudioDocument &document) {
   valueLabels[0].setMinimumHorizontalScale(1.0f);
 }
 
+TransportControls::TransportControls() {
+  for (auto *button : {&playButton, &pauseButton}) {
+    button->setLookAndFeel(&squareButtonLookAndFeel());
+    button->setColour(juce::TextButton::buttonColourId, ink);
+    button->setColour(juce::TextButton::textColourOffId, juce::Colours::white);
+  }
+
+  playButton.onClick = [this] {
+    if (onPlay)
+      onPlay();
+  };
+  pauseButton.onClick = [this] {
+    if (onPause)
+      onPause();
+  };
+
+  seekSlider.setSliderStyle(juce::Slider::LinearHorizontal);
+  seekSlider.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
+  seekSlider.setEnabled(false);
+  seekSlider.setColour(juce::Slider::trackColourId, rule);
+  seekSlider.setColour(juce::Slider::thumbColourId, signalRed);
+  seekSlider.setColour(juce::Slider::backgroundColourId, rule);
+  seekSlider.onValueChange = [this] {
+    if (onSeek && durationSeconds > 0.0)
+      onSeek(seekSlider.getValue());
+  };
+
+  positionLabel.setText("-- / --", juce::dontSendNotification);
+  positionLabel.setFont(uiFont(16.0f));
+  positionLabel.setColour(juce::Label::textColourId, mutedInk);
+  positionLabel.setBorderSize(juce::BorderSize<int>(0));
+
+  addAndMakeVisible(playButton);
+  addAndMakeVisible(pauseButton);
+  addAndMakeVisible(seekSlider);
+  addAndMakeVisible(positionLabel);
+  setPlaying(false);
+}
+
+void TransportControls::resized() {
+  playButton.setBounds(0, 0, 80, getHeight());
+  pauseButton.setBounds(88, 0, 80, getHeight());
+  seekSlider.setBounds(192, 7, getWidth() - 192 - 200, getHeight() - 14);
+  positionLabel.setBounds(getWidth() - 176, 8, 176, getHeight() - 16);
+}
+
+void TransportControls::setDuration(double seconds) {
+  durationSeconds = juce::jmax(0.0, seconds);
+  seekSlider.setRange(0.0, durationSeconds, 0.01);
+  seekSlider.setEnabled(durationSeconds > 0.0);
+  setPosition(0.0);
+  setPlaying(false);
+}
+
+void TransportControls::setPosition(double seconds) {
+  const auto position = juce::jlimit(0.0, durationSeconds, seconds);
+  seekSlider.setValue(position, juce::dontSendNotification);
+  if (durationSeconds > 0.0) {
+    positionLabel.setText(formatTime(position) + " / " +
+                              formatTime(durationSeconds),
+                          juce::dontSendNotification);
+  } else {
+    positionLabel.setText("-- / --", juce::dontSendNotification);
+  }
+}
+
+void TransportControls::setPlaying(bool playing) {
+  const auto enablePlay = durationSeconds > 0.0 && !playing;
+  const auto enablePause = durationSeconds > 0.0 && playing;
+
+  if (enablePlay && !playButton.isEnabled()) {
+    playButton.setEnabled(true);
+    playButton.setMouseCursor(juce::MouseCursor::PointingHandCursor);
+  }
+  if (enablePause && !pauseButton.isEnabled()) {
+    pauseButton.setEnabled(true);
+    pauseButton.setMouseCursor(juce::MouseCursor::PointingHandCursor);
+  }
+
+  if (enablePause && playButton.hasKeyboardFocus(false))
+    pauseButton.grabKeyboardFocus();
+  else if (enablePlay && pauseButton.hasKeyboardFocus(false))
+    playButton.grabKeyboardFocus();
+
+  if (!enablePlay && playButton.isEnabled()) {
+    playButton.setEnabled(false);
+    playButton.setMouseCursor(juce::MouseCursor::NormalCursor);
+  }
+  if (!enablePause && pauseButton.isEnabled()) {
+    pauseButton.setEnabled(false);
+    pauseButton.setMouseCursor(juce::MouseCursor::NormalCursor);
+  }
+}
+
 MainComponent::MainComponent() {
   setOpaque(true);
   titleLabel.setText("AudioWorkbench", juce::dontSendNotification);
@@ -300,34 +434,23 @@ MainComponent::MainComponent() {
   openButton.setColour(juce::TextButton::buttonOnColourId, signalRed.darker(0.1f));
   openButton.onClick = [this] { chooseFile(); };
 
-  playButton.setEnabled(false);
-  pauseButton.setEnabled(false);
-  playButton.setLookAndFeel(&squareButtonLookAndFeel());
-  pauseButton.setLookAndFeel(&squareButtonLookAndFeel());
-  playButton.setColour(juce::TextButton::buttonColourId, paper);
-  playButton.setColour(juce::TextButton::textColourOffId, mutedInk);
-  pauseButton.setColour(juce::TextButton::buttonColourId, paper);
-  pauseButton.setColour(juce::TextButton::textColourOffId, mutedInk);
-  seekSlider.setSliderStyle(juce::Slider::LinearHorizontal);
-  seekSlider.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
-  seekSlider.setEnabled(false);
-  seekSlider.setColour(juce::Slider::trackColourId, rule);
-  seekSlider.setColour(juce::Slider::thumbColourId, mutedInk);
-  seekSlider.setColour(juce::Slider::backgroundColourId, rule);
-  positionLabel.setText("-- / --", juce::dontSendNotification);
-  positionLabel.setFont(uiFont(16.0f));
-  positionLabel.setColour(juce::Label::textColourId, mutedInk);
-  positionLabel.setBorderSize(juce::BorderSize<int>(0));
+  waveformWorkspace.onSeek = [this](double seconds) { seekTo(seconds); };
+  transportControls.onPlay = [this] { startPlayback(); };
+  transportControls.onPause = [this] { pausePlayback(); };
+  transportControls.onSeek = [this](double seconds) { seekTo(seconds); };
 
   addAndMakeVisible(titleLabel);
   addAndMakeVisible(openButton);
   addAndMakeVisible(waveformWorkspace);
   addAndMakeVisible(metadataPanel);
-  addAndMakeVisible(playButton);
-  addAndMakeVisible(pauseButton);
-  addAndMakeVisible(seekSlider);
-  addAndMakeVisible(positionLabel);
+  addAndMakeVisible(transportControls);
+  setWantsKeyboardFocus(true);
   setSize(1120, 720);
+}
+
+MainComponent::~MainComponent() {
+  stopTimer();
+  playbackController.pause();
 }
 
 void MainComponent::paint(juce::Graphics &g) {
@@ -348,6 +471,32 @@ void MainComponent::paintOverChildren(juce::Graphics &g) {
     g.setColour(ink);
     g.drawRect(openButton.getBounds().expanded(3), 2);
   }
+}
+
+bool MainComponent::keyPressed(const juce::KeyPress &key) {
+  if (key.getKeyCode() != juce::KeyPress::spaceKey)
+    return false;
+
+  if (spaceKeyDown)
+    return true;
+  if (key.getModifiers().isAnyModifierKeyDown())
+    return false;
+
+  spaceKeyDown = true;
+  if (fileChooser == nullptr && currentDocument)
+    togglePlayback();
+  return true;
+}
+
+bool MainComponent::keyStateChanged(bool) {
+  if (!juce::KeyPress::isKeyCurrentlyDown(juce::KeyPress::spaceKey))
+    spaceKeyDown = false;
+  return false;
+}
+
+void MainComponent::focusOfChildComponentChanged(FocusChangeType) {
+  if (!hasKeyboardFocus(true))
+    spaceKeyDown = false;
 }
 
 void MainComponent::resized() {
@@ -374,16 +523,11 @@ void MainComponent::resized() {
   const auto workspaceHeight = getHeight() - 120 - 128;
   workspace.performLayout({32, 120, contentWidth, workspaceHeight});
 
-  const auto transportY = getHeight() - 80;
-  playButton.setBounds(32, transportY, 80, 40);
-  pauseButton.setBounds(120, transportY, 80, 40);
-  positionLabel.setBounds(getWidth() - 168, transportY + 8, 136, 24);
-  seekSlider.setBounds(224, transportY + 7,
-                       getWidth() - 224 - 188, 26);
+  transportControls.setBounds(32, getHeight() - 80, contentWidth, 40);
 
   jassert(waveformWorkspace.getBounds().getWidth() > 0);
   jassert(metadataPanel.getBounds().getHeight() > 0);
-  jassert(seekSlider.getWidth() > 0);
+  jassert(transportControls.getWidth() > 0);
 }
 
 void MainComponent::chooseFile() {
@@ -418,10 +562,72 @@ void MainComponent::openFile(const juce::File &file) {
     return;
   }
 
-  currentDocument = std::get<AudioDocument>(std::move(result));
+  auto candidate = std::get<AudioDocument>(std::move(result));
+  if (const auto error = playbackController.prepareSource(candidate.file())) {
+    juce::NativeMessageBox::showMessageBoxAsync(
+        juce::MessageBoxIconType::WarningIcon,
+        "Could not prepare audio playback", *error);
+    return;
+  }
+
+  playbackController.activatePreparedSource();
+  currentDocument = std::move(candidate);
   metadataPanel.showMetadata(*currentDocument);
-  waveformWorkspace.setDuration(currentDocument->metadata().durationSeconds());
-  positionLabel.setText("00:00.0 / " +
-                            formatTime(currentDocument->metadata().durationSeconds()),
-                        juce::dontSendNotification);
+  const auto duration = currentDocument->metadata().durationSeconds();
+  waveformWorkspace.setDuration(duration);
+  transportControls.setDuration(duration);
+  startTimerHz(30);
+  timerCallback();
+}
+
+void MainComponent::seekTo(double seconds) {
+  if (!currentDocument || !std::isfinite(seconds))
+    return;
+
+  const auto duration = currentDocument->metadata().durationSeconds();
+  const auto position = juce::jlimit(0.0, duration, seconds);
+  playbackController.seek(position);
+  transportControls.setPosition(position);
+  waveformWorkspace.setPlayhead(position);
+}
+
+void MainComponent::startPlayback() {
+  if (!currentDocument)
+    return;
+
+  if (const auto error = playbackController.play()) {
+    juce::NativeMessageBox::showMessageBoxAsync(
+        juce::MessageBoxIconType::WarningIcon, "Could not start playback",
+        *error);
+  }
+  timerCallback();
+}
+
+void MainComponent::pausePlayback() {
+  playbackController.pause();
+  timerCallback();
+}
+
+void MainComponent::togglePlayback() {
+  if (playbackController.isPlaying())
+    pausePlayback();
+  else
+    startPlayback();
+}
+
+void MainComponent::timerCallback() {
+  if (!currentDocument)
+    return;
+
+  const auto duration = currentDocument->metadata().durationSeconds();
+  auto position = playbackController.positionSeconds();
+  if (!std::isfinite(position))
+    position = 0.0;
+  position = juce::jlimit(0.0, duration, position);
+
+  const auto playing = playbackController.isPlaying();
+
+  transportControls.setPlaying(playing);
+  transportControls.setPosition(position);
+  waveformWorkspace.setPlayhead(position);
 }
