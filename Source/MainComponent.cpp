@@ -10,6 +10,7 @@ const auto mutedInk = juce::Colour(0xff666666);
 const auto rule = juce::Colour(0xffd5d5d5);
 const auto gridLine = juce::Colour(0xffececec);
 const auto signalRed = juce::Colour(0xffe4002b);
+constexpr int selectionDragThresholdPx = 6;
 
 juce::Font uiFont(float size, const juce::String &style);
 
@@ -127,7 +128,9 @@ juce::String formatTime(double seconds) {
 }
 }
 
-WaveformWorkspace::WaveformWorkspace() {
+WaveformView::WaveformView() {
+  formatManager.registerBasicFormats();
+  thumbnail.addChangeListener(this);
   sectionLabel.setText("WAVEFORM", juce::dontSendNotification);
   sectionLabel.setFont(uiFont(16.0f, "Bold"));
   sectionLabel.setColour(juce::Label::textColourId, ink);
@@ -138,79 +141,265 @@ WaveformWorkspace::WaveformWorkspace() {
   addAndMakeVisible(zoomInButton);
   for (auto *button : {&selectButton, &zoomOutButton, &zoomInButton}) {
     button->setLookAndFeel(&squareButtonLookAndFeel());
-    button->setColour(juce::TextButton::buttonColourId, paper);
-    button->setColour(juce::TextButton::textColourOffId, mutedInk);
+    button->setColour(juce::TextButton::buttonColourId, ink);
+    button->setColour(juce::TextButton::textColourOffId, juce::Colours::white);
   }
+  setWantsKeyboardFocus(true);
   selectButton.setEnabled(false);
   zoomOutButton.setEnabled(false);
   zoomInButton.setEnabled(false);
+  selectButton.setButtonText("Clear");
+  selectButton.onClick = [this] { clearSelection(); };
+  zoomOutButton.onClick = [this] { zoomBy(2.0); };
+  zoomInButton.onClick = [this] { zoomBy(0.5); };
 }
 
-void WaveformWorkspace::setDuration(double seconds) {
+WaveformView::~WaveformView() {
+  thumbnail.removeChangeListener(this);
+  thumbnail.clear();
+}
+
+void WaveformView::setSource(const juce::File &file, double seconds,
+                             int channelCount) {
+  clearSelection();
+  dragStartSeconds.reset();
   durationSeconds = seconds;
+  visibleStartSeconds = 0.0;
+  visibleEndSeconds = seconds;
   playheadSeconds = 0.0;
+  sourceChannelCount = channelCount;
+  sourceAvailable = thumbnail.setSource(new juce::FileInputSource(file));
+  zoomInButton.setEnabled(sourceAvailable && seconds > 0.0);
+  zoomOutButton.setEnabled(false);
+  zoomInButton.setMouseCursor(sourceAvailable && seconds > 0.0
+                                  ? juce::MouseCursor::PointingHandCursor
+                                  : juce::MouseCursor::NormalCursor);
+  zoomOutButton.setMouseCursor(juce::MouseCursor::NormalCursor);
   repaint();
 }
 
-void WaveformWorkspace::setPlayhead(double seconds) {
-  playheadSeconds = durationSeconds.has_value()
-                        ? juce::jlimit(0.0, *durationSeconds, seconds)
-                        : 0.0;
+void WaveformView::clearSelection() {
+  selection.reset();
+  if (selectButton.hasKeyboardFocus(false))
+    focusWaveform();
+  selectButton.setEnabled(false);
+  selectButton.setMouseCursor(juce::MouseCursor::NormalCursor);
   repaint();
 }
 
-void WaveformWorkspace::mouseUp(const juce::MouseEvent &event) {
-  if (!durationSeconds.has_value() || event.mouseWasDraggedSinceMouseDown())
-    return;
+void WaveformView::setPlayhead(double seconds) {
+  const auto position = durationSeconds.has_value()
+                            ? juce::jlimit(0.0, *durationSeconds, seconds)
+                            : 0.0;
+  if (position != playheadSeconds) {
+    playheadSeconds = position;
+    repaint();
+  }
+}
 
-  const auto chart = juce::Rectangle<int>(0, 64, getWidth(), getHeight() - 116);
-  if (!chart.contains(event.getPosition()))
-    return;
+void WaveformView::changeListenerCallback(juce::ChangeBroadcaster *) {
+  repaint();
+}
 
-  const auto lastPixel = juce::jmax(1, getWidth() - 1);
+void WaveformView::focusWaveform() {
+  grabKeyboardFocus();
+}
+
+juce::Rectangle<int> WaveformView::plotBounds() const {
+  return {0, 64, getWidth(), juce::jmax(0, getHeight() - 116)};
+}
+
+double WaveformView::timeAtX(int x) const {
+  const auto bounds = plotBounds();
+  const auto width = juce::jmax(1, bounds.getWidth() - 1);
   const auto proportion = juce::jlimit(
-      0.0, 1.0, static_cast<double>(event.x) / lastPixel);
-  if (onSeek)
-    onSeek(proportion * *durationSeconds);
+      0.0, 1.0, static_cast<double>(x - bounds.getX()) / width);
+  return visibleStartSeconds + proportion *
+      (visibleEndSeconds - visibleStartSeconds);
 }
 
-void WaveformWorkspace::paint(juce::Graphics &g) {
+int WaveformView::xAtTime(double seconds) const {
+  const auto bounds = plotBounds();
+  const auto range = visibleEndSeconds - visibleStartSeconds;
+  if (range <= 0.0)
+    return bounds.getX();
+  const auto proportion = juce::jlimit(
+      0.0, 1.0, (seconds - visibleStartSeconds) / range);
+  return bounds.getX() + juce::roundToInt(
+      proportion * juce::jmax(0, bounds.getWidth() - 1));
+}
+
+void WaveformView::mouseDown(const juce::MouseEvent &event) {
+  if (event.mods.isLeftButtonDown() && durationSeconds && sourceAvailable &&
+      plotBounds().contains(event.getPosition())) {
+    focusWaveform();
+    dragStartSeconds = timeAtX(event.x);
+    clearSelection();
+  }
+}
+
+void WaveformView::mouseDrag(const juce::MouseEvent &event) {
+  if (!event.mods.isLeftButtonDown() || !event.mouseWasDraggedSinceMouseDown() ||
+      !dragStartSeconds || !durationSeconds)
+    return;
+
+  if (std::abs(event.getDistanceFromDragStartX()) < selectionDragThresholdPx) {
+    clearSelection();
+    return;
+  }
+
+  updateSelectionAt(event.x);
+}
+
+void WaveformView::updateSelectionAt(int x) {
+  if (!dragStartSeconds || !durationSeconds)
+    return;
+  const auto current = timeAtX(x);
+  const auto first = juce::jlimit(0.0, *durationSeconds, *dragStartSeconds);
+  const auto second = juce::jlimit(0.0, *durationSeconds, current);
+  if (first != second)
+    selection = juce::Range<double>(juce::jmin(first, second),
+                                    juce::jmax(first, second));
+  else
+    selection.reset();
+  selectButton.setEnabled(selection.has_value());
+  selectButton.setMouseCursor(selection ? juce::MouseCursor::PointingHandCursor
+                                        : juce::MouseCursor::NormalCursor);
+  repaint();
+}
+
+void WaveformView::mouseUp(const juce::MouseEvent &event) {
+  if (!dragStartSeconds)
+    return;
+
+  if (event.mouseWasDraggedSinceMouseDown() &&
+      std::abs(event.getDistanceFromDragStartX()) >= selectionDragThresholdPx) {
+    updateSelectionAt(event.x);
+    dragStartSeconds.reset();
+    return;
+  }
+
+  dragStartSeconds.reset();
+  clearSelection();
+  if (durationSeconds && sourceAvailable && plotBounds().contains(event.getPosition()) && onSeek)
+    onSeek(timeAtX(event.x));
+}
+
+void WaveformView::zoomBy(double factor) {
+  if (!durationSeconds || !sourceAvailable || *durationSeconds <= 0.0)
+    return;
+  const auto currentRange = visibleEndSeconds - visibleStartSeconds;
+  const auto newRange = juce::jlimit(*durationSeconds / 64.0,
+                                     *durationSeconds, currentRange * factor);
+  const auto center = selection ? selection->getStart() + selection->getLength() * 0.5
+      : (playheadSeconds >= visibleStartSeconds && playheadSeconds <= visibleEndSeconds
+             ? playheadSeconds
+             : (visibleStartSeconds + visibleEndSeconds) * 0.5);
+  visibleStartSeconds = juce::jlimit(0.0, *durationSeconds - newRange,
+                                     center - newRange * 0.5);
+  visibleEndSeconds = visibleStartSeconds + newRange;
+  const auto canZoomOut = newRange < *durationSeconds;
+  const auto canZoomIn = newRange > *durationSeconds / 64.0;
+  if ((!canZoomOut && zoomOutButton.hasKeyboardFocus(false)) ||
+      (!canZoomIn && zoomInButton.hasKeyboardFocus(false)))
+    focusWaveform();
+  zoomOutButton.setEnabled(canZoomOut);
+  zoomInButton.setEnabled(canZoomIn);
+  zoomOutButton.setMouseCursor(canZoomOut ? juce::MouseCursor::PointingHandCursor
+                                          : juce::MouseCursor::NormalCursor);
+  zoomInButton.setMouseCursor(canZoomIn ? juce::MouseCursor::PointingHandCursor
+                                        : juce::MouseCursor::NormalCursor);
+  repaint();
+}
+
+void WaveformView::paint(juce::Graphics &g) {
   g.setColour(rule);
   g.drawHorizontalLine(40, 0.0f, static_cast<float>(getWidth()));
 
-  const auto chartTop = 64;
-  const auto chartBottom = getHeight() - 32;
-  const auto chartHeight = chartBottom - chartTop;
+  const auto plot = plotBounds();
+  const auto chartTop = plot.getY();
+  const auto axisY = plot.getBottom();
+  const auto chartHeight = axisY - chartTop;
   if (chartHeight <= 0)
     return;
 
   const auto labelHeight = 20;
-  const auto axisY = chartBottom - labelHeight;
   const auto top = static_cast<float>(chartTop);
   const auto bottom = static_cast<float>(axisY);
-  const auto width = static_cast<float>(juce::jmax(0, getWidth() - 1));
+  const auto tickX = [&plot](int tick) {
+    return plot.getX() + juce::roundToInt(
+        static_cast<double>(juce::jmax(0, plot.getWidth() - 1)) * tick / 4.0);
+  };
 
   g.setColour(gridLine);
   for (int i = 0; i <= 4; ++i) {
-    const auto x = width * static_cast<float>(i) / 4.0f;
-    g.drawVerticalLine(static_cast<int>(x), top, bottom);
+    g.drawVerticalLine(tickX(i), top, bottom);
   }
-  g.drawHorizontalLine(static_cast<int>((top + bottom) * 0.5f), 0.0f, width);
-
-  g.setColour(ink);
-  g.drawHorizontalLine(static_cast<int>(bottom), 0.0f, width);
-  for (int i = 0; i <= 4; ++i) {
-    const auto x = width * static_cast<float>(i) / 4.0f;
-    g.drawVerticalLine(static_cast<int>(x), bottom - 5.0f, bottom + 1.0f);
-  }
+  g.drawHorizontalLine(static_cast<int>((top + bottom) * 0.5f),
+                        static_cast<float>(plot.getX()),
+                        static_cast<float>(plot.getRight()));
 
   if (durationSeconds.has_value()) {
-    const auto playheadX = width * static_cast<float>(
-        juce::jlimit(0.0, *durationSeconds,
-                     playheadSeconds) / *durationSeconds);
-    g.setColour(signalRed);
-    g.drawLine(playheadX, top, playheadX, bottom, 2.0f);
-    g.fillEllipse(playheadX - 4.0f, top - 4.0f, 8.0f, 8.0f);
+    if (selection && !selection->isEmpty()) {
+      const auto left = xAtTime(selection->getStart());
+      const auto right = xAtTime(selection->getEnd());
+      g.setColour(signalRed.withAlpha(0.10f));
+      g.fillRect(left, chartTop, juce::jmax(1, right - left), axisY - chartTop);
+      g.setColour(signalRed.withAlpha(0.55f));
+      g.drawVerticalLine(left, top, bottom);
+      g.drawVerticalLine(right, top, bottom);
+      const auto selectionText = juce::String(selection->getStart(), 3) + " s - " +
+          juce::String(selection->getEnd(), 3) + " s  |  " +
+          juce::String(selection->getLength(), 3) + " s";
+      const auto readoutFont = uiFont(14.0f);
+      const auto readoutStrip = juce::Rectangle<float>(
+          0.0f, 40.0f, static_cast<float>(getWidth()),
+          static_cast<float>(chartTop - 40));
+      juce::GlyphArrangement readoutGlyphs;
+      readoutGlyphs.addLineOfText(readoutFont, selectionText, 0.0f, 0.0f);
+      juce::Path readoutPath;
+      readoutGlyphs.createPath(readoutPath);
+      const auto glyphBounds = readoutPath.getBounds();
+      readoutPath.applyTransform(juce::AffineTransform::translation(
+          readoutStrip.getCentreX() - glyphBounds.getCentreX(),
+          readoutStrip.getCentreY() - glyphBounds.getCentreY()));
+      g.setColour(mutedInk);
+      g.fillPath(readoutPath);
+    }
+
+    if (sourceAvailable && thumbnail.getNumChannels() > 0) {
+      const auto channels = sourceChannelCount > 0 ? sourceChannelCount
+                                                   : thumbnail.getNumChannels();
+      const auto laneCount = juce::jlimit(1, 2, channels);
+      const auto lanes = plotBounds();
+      const auto laneHeight = lanes.getHeight() / laneCount;
+      const auto waveformColour = juce::Colour(0xff626a70);
+      for (int lane = 0; lane < laneCount; ++lane) {
+        const auto laneArea = juce::Rectangle<int>(lanes.getX(),
+                                                   lanes.getY() + lane * laneHeight,
+                                                   lanes.getWidth(), laneHeight);
+        g.setColour(waveformColour);
+        thumbnail.drawChannel(g, laneArea, visibleStartSeconds,
+                              visibleEndSeconds,
+                              juce::jmin(lane, thumbnail.getNumChannels() - 1),
+                              0.9f);
+        if (lane > 0) {
+          g.setColour(gridLine);
+          g.drawHorizontalLine(laneArea.getY(),
+                               static_cast<float>(plot.getX()),
+                               static_cast<float>(plot.getRight()));
+        }
+      }
+    }
+
+  }
+
+  g.setColour(ink);
+  g.fillRect(plot.getX(), chartTop, plot.getWidth(), 2);
+  g.fillRect(plot.getX(), axisY - 2, plot.getWidth(), 2);
+  for (int i = 0; i <= 4; ++i) {
+    g.fillRect(tickX(i), chartTop + 2, 1, 6);
+    g.fillRect(tickX(i), axisY - 8, 1, 6);
   }
 
   if (!durationSeconds.has_value()) {
@@ -224,21 +413,37 @@ void WaveformWorkspace::paint(juce::Graphics &g) {
 
   g.setFont(uiFont(16.0f));
   g.setColour(mutedInk);
-  const auto half = *durationSeconds * 0.5;
-  g.drawText(formatTime(0.0), 0, axisY + 4, 84, labelHeight - 4,
+  const auto half = (visibleStartSeconds + visibleEndSeconds) * 0.5;
+  g.drawText(formatTime(visibleStartSeconds), 0, axisY + 4, 84, labelHeight - 4,
              juce::Justification::centredLeft);
   g.drawText(formatTime(half), getWidth() / 2 - 42, axisY + 4, 84,
              labelHeight - 4, juce::Justification::centred);
-  g.drawText(formatTime(*durationSeconds), getWidth() - 84, axisY + 4, 84,
+  g.drawText(formatTime(visibleEndSeconds), getWidth() - 84, axisY + 4, 84,
              labelHeight - 4, juce::Justification::centredRight);
 
-  g.setColour(mutedInk.withAlpha(0.75f));
-  g.drawText("Waveform preview unavailable", 0, chartTop,
-             getWidth(), chartHeight - labelHeight,
-             juce::Justification::centred);
+  if (!sourceAvailable) {
+    g.setColour(mutedInk.withAlpha(0.75f));
+    g.drawText("Waveform unavailable", 0, chartTop,
+               getWidth(), chartHeight - labelHeight,
+               juce::Justification::centred);
+  } else if (!thumbnail.isFullyLoaded()) {
+    g.setColour(mutedInk.withAlpha(0.75f));
+    g.drawText("Scanning waveform...", 0, chartTop,
+               getWidth(), chartHeight - labelHeight,
+               juce::Justification::centred);
+  }
+
+  if (durationSeconds.has_value() &&
+      playheadSeconds >= visibleStartSeconds &&
+      playheadSeconds <= visibleEndSeconds) {
+    const auto playheadX = juce::jlimit(
+        plot.getX(), plot.getRight() - 2, xAtTime(playheadSeconds) - 1);
+    g.setColour(signalRed);
+    g.fillRect(playheadX, plot.getY(), 2, plot.getHeight() + 1);
+  }
 }
 
-void WaveformWorkspace::resized() {
+void WaveformView::resized() {
   using Px = juce::Grid::Px;
   using Fr = juce::Grid::Fr;
 
@@ -434,14 +639,14 @@ MainComponent::MainComponent() {
   openButton.setColour(juce::TextButton::buttonOnColourId, signalRed.darker(0.1f));
   openButton.onClick = [this] { chooseFile(); };
 
-  waveformWorkspace.onSeek = [this](double seconds) { seekTo(seconds); };
+  waveformView.onSeek = [this](double seconds) { seekTo(seconds); };
   transportControls.onPlay = [this] { startPlayback(); };
   transportControls.onPause = [this] { pausePlayback(); };
   transportControls.onSeek = [this](double seconds) { seekTo(seconds); };
 
   addAndMakeVisible(titleLabel);
   addAndMakeVisible(openButton);
-  addAndMakeVisible(waveformWorkspace);
+  addAndMakeVisible(waveformView);
   addAndMakeVisible(metadataPanel);
   addAndMakeVisible(transportControls);
   setWantsKeyboardFocus(true);
@@ -462,8 +667,8 @@ void MainComponent::paint(juce::Graphics &g) {
                        static_cast<float>(getWidth() - 32));
 
   const auto dividerX = metadataPanel.getX() - 16;
-  g.drawVerticalLine(dividerX, static_cast<float>(waveformWorkspace.getY()),
-                     static_cast<float>(waveformWorkspace.getBottom()));
+  g.drawVerticalLine(dividerX, static_cast<float>(waveformView.getY()),
+                     static_cast<float>(waveformView.getBottom()));
 }
 
 void MainComponent::paintOverChildren(juce::Graphics &g) {
@@ -518,14 +723,14 @@ void MainComponent::resized() {
   workspace.templateColumns = {Fr(2), Px(288)};
   workspace.templateRows = {Fr(1)};
   workspace.columnGap = Px(32);
-  workspace.items.add(juce::GridItem(waveformWorkspace));
+  workspace.items.add(juce::GridItem(waveformView));
   workspace.items.add(juce::GridItem(metadataPanel));
   const auto workspaceHeight = getHeight() - 120 - 128;
   workspace.performLayout({32, 120, contentWidth, workspaceHeight});
 
   transportControls.setBounds(32, getHeight() - 80, contentWidth, 40);
 
-  jassert(waveformWorkspace.getBounds().getWidth() > 0);
+  jassert(waveformView.getBounds().getWidth() > 0);
   jassert(metadataPanel.getBounds().getHeight() > 0);
   jassert(transportControls.getWidth() > 0);
 }
@@ -574,7 +779,8 @@ void MainComponent::openFile(const juce::File &file) {
   currentDocument = std::move(candidate);
   metadataPanel.showMetadata(*currentDocument);
   const auto duration = currentDocument->metadata().durationSeconds();
-  waveformWorkspace.setDuration(duration);
+  waveformView.setSource(currentDocument->file(), duration,
+                         currentDocument->metadata().channelCount);
   transportControls.setDuration(duration);
   startTimerHz(30);
   timerCallback();
@@ -588,7 +794,7 @@ void MainComponent::seekTo(double seconds) {
   const auto position = juce::jlimit(0.0, duration, seconds);
   playbackController.seek(position);
   transportControls.setPosition(position);
-  waveformWorkspace.setPlayhead(position);
+  waveformView.setPlayhead(position);
 }
 
 void MainComponent::startPlayback() {
@@ -629,5 +835,5 @@ void MainComponent::timerCallback() {
 
   transportControls.setPlaying(playing);
   transportControls.setPosition(position);
-  waveformWorkspace.setPlayhead(position);
+  waveformView.setPlayhead(position);
 }

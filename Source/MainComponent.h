@@ -6,15 +6,22 @@
 #include <array>
 #include <functional>
 #include <optional>
+#include <utility>
 
-class WaveformWorkspace final : public juce::Component {
+class WaveformView final : public juce::Component,
+                           private juce::ChangeListener {
 public:
-  WaveformWorkspace();
+  WaveformView();
+  ~WaveformView() override;
 
   void paint(juce::Graphics &) override;
   void resized() override;
-  void setDuration(double seconds);
+  void setSource(const juce::File &file, double durationSeconds,
+                 int channelCount);
+  void clearSelection();
   void setPlayhead(double seconds);
+  void mouseDown(const juce::MouseEvent &event) override;
+  void mouseDrag(const juce::MouseEvent &event) override;
   void mouseUp(const juce::MouseEvent &event) override;
 
   std::function<void(double)> onSeek;
@@ -24,10 +31,27 @@ private:
   juce::TextButton selectButton{"Select"};
   juce::TextButton zoomOutButton{"-"};
   juce::TextButton zoomInButton{"+"};
+  juce::AudioFormatManager formatManager;
+  juce::AudioThumbnailCache thumbnailCache{5};
+  juce::AudioThumbnail thumbnail{512, formatManager, thumbnailCache};
   std::optional<double> durationSeconds;
+  std::optional<juce::Range<double>> selection;
+  std::optional<double> dragStartSeconds;
+  double visibleStartSeconds = 0.0;
+  double visibleEndSeconds = 0.0;
   double playheadSeconds = 0.0;
+  int sourceChannelCount = 0;
+  bool sourceAvailable = false;
 
-  JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(WaveformWorkspace)
+  void changeListenerCallback(juce::ChangeBroadcaster *) override;
+  juce::Rectangle<int> plotBounds() const;
+  double timeAtX(int x) const;
+  int xAtTime(double seconds) const;
+  void zoomBy(double factor);
+  void updateSelectionAt(int x);
+  void focusWaveform();
+
+  JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(WaveformView)
 };
 
 class MetadataPanel final : public juce::Component {
@@ -95,7 +119,7 @@ private:
   std::unique_ptr<juce::FileChooser> fileChooser;
   juce::Label titleLabel;
   juce::TextButton openButton{"Open file"};
-  WaveformWorkspace waveformWorkspace;
+  WaveformView waveformView;
   MetadataPanel metadataPanel;
   TransportControls transportControls;
   juce::TooltipWindow tooltipWindow;
