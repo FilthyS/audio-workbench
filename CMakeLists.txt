@@ -1,11 +1,19 @@
 cmake_minimum_required(VERSION 3.22)
 project(AudioWorkbench VERSION 1.0.0 LANGUAGES C CXX)
 
-if(NOT DEFINED JUCE_SOURCE_DIR)
-  message(FATAL_ERROR "Set JUCE_SOURCE_DIR to a JUCE 9.0.6 checkout")
+include(FetchContent)
+
+if(DEFINED JUCE_SOURCE_DIR AND NOT DEFINED FETCHCONTENT_SOURCE_DIR_JUCE)
+  set(FETCHCONTENT_SOURCE_DIR_JUCE "${JUCE_SOURCE_DIR}" CACHE PATH
+      "Use an existing JUCE source checkout")
 endif()
 
-add_subdirectory("${JUCE_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/JUCE")
+FetchContent_Declare(JUCE
+  GIT_REPOSITORY https://github.com/juce-framework/JUCE.git
+  GIT_TAG 9.0.6
+  GIT_SHALLOW TRUE
+)
+FetchContent_MakeAvailable(JUCE)
 
 juce_add_gui_app(audio-workbench PRODUCT_NAME "AudioWorkbench")
 juce_generate_juce_header(audio-workbench)
