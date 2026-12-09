@@ -31,6 +31,7 @@ AudioFileLoader::load(const juce::File &file) {
   metadata.sampleRate = reader->sampleRate;
   metadata.channelCount = reader->numChannels;
   metadata.sampleFrames = reader->lengthInSamples;
+  metadata.fileSizeBytes = file.getSize();
   const auto formatName = reader->getFormatName();
   if (formatName == "MP3 file") {
     metadata.format = AudioFormat::mp3;

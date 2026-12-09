@@ -63,8 +63,8 @@ public:
   void showMetadata(const AudioDocument &document);
 
 private:
-  std::array<juce::Label, 7> fieldLabels;
-  std::array<juce::Label, 7> valueLabels;
+  std::array<juce::Label, 9> fieldLabels;
+  std::array<juce::Label, 9> valueLabels;
 
   JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MetadataPanel)
 };

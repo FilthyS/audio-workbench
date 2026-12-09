@@ -460,9 +460,9 @@ void WaveformView::resized() {
 }
 
 MetadataPanel::MetadataPanel() {
-  const std::array<const char *, 7> names{
-      "File", "Format", "Duration", "Sample rate", "Channels",
-      "Sample frames", "Container bits"};
+  const std::array<const char *, 9> names{
+      "File", "Format", "File size", "Duration", "Avg. bitrate",
+      "Sample rate", "Channels", "Sample frames", "Container bits"};
 
   for (std::size_t i = 0; i < names.size(); ++i) {
     fieldLabels[i].setText(names[i], juce::dontSendNotification);
@@ -493,9 +493,9 @@ void MetadataPanel::resized() {
 
   juce::Grid grid;
   grid.templateColumns = {Px(112), Fr(1)};
-  grid.autoRows = Px(28);
+  grid.autoRows = Px(24);
   grid.columnGap = Px(12);
-  grid.rowGap = Px(8);
+  grid.rowGap = Px(4);
 
   for (std::size_t i = 0; i < fieldLabels.size(); ++i) {
     grid.items.add(juce::GridItem(fieldLabels[i]));
@@ -508,10 +508,12 @@ void MetadataPanel::resized() {
 
 void MetadataPanel::showMetadata(const AudioDocument &document) {
   const auto &metadata = document.metadata();
-  const std::array<juce::String, 7> values{
+  const std::array<juce::String, 9> values{
       document.file().getFileName(),
       metadata.format == AudioFormat::wav ? "WAV" : "MP3",
+      juce::String(metadata.fileSizeBytes / 1024.0, 1) + " KiB",
       juce::String(metadata.durationSeconds(), 3) + " s",
+      juce::String(metadata.averageBitrateKbps(), 1) + " kbit/s",
       juce::String(metadata.sampleRate, 0) + " Hz",
       juce::String(metadata.channelCount),
       juce::String(metadata.sampleFrames),
